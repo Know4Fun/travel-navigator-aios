@@ -1,0 +1,45 @@
+version: "3.9"
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: travel-navigator-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+  aios-kernel:
+    image: python:3.11-slim
+    container_name: travel-navigator-aios-kernel
+    working_dir: /opt/aios
+    command: >
+      sh -c "
+      echo 'To run official agiresearch/AIOS Kernel, clone https://github.com/agiresearch/AIOS into ./aios_upstream and follow docs/aios-deployment.md.' &&
+      sleep infinity
+      "
+    ports:
+      - "8001:8000"
+    depends_on:
+      - ollama
+    profiles:
+      - native-aios
+
+  travel-navigator:
+    build:
+      context: .
+    container_name: travel-navigator-app
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - APP_HOST=0.0.0.0
+      - APP_PORT=8000
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
+volumes:
+  ollama_data:
