@@ -16,7 +16,7 @@ async def test_e2e_datong_beijing_plan_and_multiturn_cache() -> None:
     orch = BlackboardOrchestrator(runtime)
 
     req1 = TravelRequest(
-        prompt="我们两个人想去大同和北京玩5天4晚，从上海出发，总预算7500元，喜欢历史古迹和拍照，不吃太辣",
+        prompt="我们两个人想去大同和北京玩5天4晚，从上海出发，出发日期2026-12-10，总预算7500元，喜欢历史古迹和拍照，不吃太辣",
         execution_mode="concurrent",
     )
     itinerary1, tel1, bb = await orch.run(req1)

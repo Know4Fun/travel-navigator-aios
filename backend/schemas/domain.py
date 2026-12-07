@@ -106,7 +106,7 @@ class CandidateItem(BaseModel):
     cost_cny: float = Field(default=0.0, ge=0.0)
     cost_unit: Literal["per_person", "per_night_room", "total_trip", "per_meal_person"] = "per_person"
     duration_hours: float = Field(default=2.0, ge=0.0)
-    open_window: str = "09:00-17:30"
+    open_window: str = ""
     tags: List[str] = Field(default_factory=list)
     description: str = ""
     signature_items: List[str] = Field(default_factory=list)

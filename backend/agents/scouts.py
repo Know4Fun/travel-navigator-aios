@@ -196,7 +196,7 @@ class AttractionScout(BaseScoutAgent):
                     cost_cny=max(0.0, float(raw.get("cost_cny") or 0.0)),
                     cost_unit="per_person",
                     duration_hours=max(1.0, min(6.0, float(raw.get("duration_hours") or 2.5))),
-                    open_window=str(raw.get("open_window") or "08:30-17:30"),
+                    open_window=str(raw.get("open_window") or ""),
                     tags=[str(t) for t in (raw.get("tags") or spec.soft.themes[:2])],
                     description=str(raw.get("description") or ""),
                     geo=geo,

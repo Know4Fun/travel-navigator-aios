@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 import uuid
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
@@ -211,7 +212,13 @@ class SymbolicPlanSolver:
         )
 
         # 2. Construct non-overlapping daily schedules & 2-opt routes
-        days_list, waypoints, no_overlap, non_backtracking = self._build_daily_schedule(
+        (
+            days_list,
+            waypoints,
+            no_overlap,
+            non_backtracking,
+            scheduled_attractions,
+        ) = self._build_daily_schedule(
             spec=spec,
             attractions_pool=attractions_pool,
             dining_pool=dining_pool,
@@ -220,13 +227,34 @@ class SymbolicPlanSolver:
             meal_tier=meal_tier,
         )
 
+        opening_checks = [
+            (
+                item,
+                time_range,
+                visit_date,
+                self._fits_open_window(item.open_window, time_range, visit_date),
+            )
+            for item, time_range, visit_date in scheduled_attractions
+        ]
+        opening_conflicts = [check for check in opening_checks if check[3] is False]
+        opening_unverified = [check for check in opening_checks if check[3] is None]
+        opening_hours_verified = not opening_unverified
+        opening_hours_satisfied = opening_hours_verified and not opening_conflicts
+
         dietary_ok = self._verify_dietary_compliance(spec, days_list)
-        feasible = (total_est <= budget_ceiling) and no_overlap and dietary_ok
+        feasible = (
+            (total_est <= budget_ceiling)
+            and no_overlap
+            and dietary_ok
+            and opening_hours_satisfied
+        )
 
         hard_checks = {
             "budget_within_limit": total_est <= budget_ceiling,
             "no_time_overlap": no_overlap,
             "dietary_compliant": dietary_ok,
+            "opening_hours_verified": opening_hours_verified,
+            "opening_hours_satisfied": opening_hours_satisfied,
             "non_backtracking_route": non_backtracking,
         }
 
@@ -248,6 +276,7 @@ class SymbolicPlanSolver:
             solver_notes=[
                 "预算核算与时间窗排程由 SymbolicPlanSolver 零幻觉确定性计算完成",
                 "每日游览顺序已执行最近邻 + 2-opt 地理动线优化以减少折返",
+                f"景点营业时段检查：{len(opening_conflicts)} 项冲突、{len(opening_unverified)} 项待核实",
             ],
         )
 
@@ -295,7 +324,91 @@ class SymbolicPlanSolver:
             blackboard.post_conflict_ticket(ticket)
             tickets.append(ticket)
 
+        if opening_conflicts or opening_unverified:
+            issues = []
+            for item, time_range, visit_date, _ in opening_conflicts[:3]:
+                issues.append(f"{item.name}于 {visit_date:%m月%d日} 排程 {time_range}，开放时段 {item.open_window}")
+            for item, time_range, visit_date, _ in opening_unverified[:3]:
+                issues.append(f"{item.name}于 {visit_date:%m月%d日} 排程 {time_range}，营业时段待核实")
+            ticket = ConflictTicket(
+                ticket_id=f"tkt-{uuid.uuid4().hex[:8]}",
+                source_agent="SymbolicPlanSolver",
+                target_agent="AttractionScout",
+                target_category="attractions",
+                severity="hard",
+                reason="景点营业时段约束未验证或不满足：" + "；".join(issues),
+                suggested_action="请重新检索并优先提供营业时段明确、可覆盖当前排程的景点；缺失或含未解析例外时先核实来源。",
+                round_num=round_num,
+            )
+            blackboard.post_conflict_ticket(ticket)
+            tickets.append(ticket)
+
         return solved, tickets
+
+    @staticmethod
+    def _parse_time_ranges(value: str) -> Optional[List[Tuple[int, int]]]:
+        text = (value or "").strip()
+        if text == "全天开放":
+            return [(0, 24 * 60)]
+        if not text:
+            return None
+
+        range_pattern = re.compile(r"(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})")
+        closure_pattern = re.compile(r"周([一二三四五六日天])(?:全天)?闭馆")
+        matches = list(range_pattern.finditer(text))
+        if not matches:
+            return None
+
+        remainder = range_pattern.sub("", text)
+        remainder = closure_pattern.sub("", remainder)
+        if re.sub(r"[\s,，、/|;；()（）]+", "", remainder):
+            return None
+
+        ranges: List[Tuple[int, int]] = []
+        for match in matches:
+            start_text, end_text = match.groups()
+            try:
+                start_hour, start_minute = (int(part) for part in start_text.split(":"))
+                end_hour, end_minute = (int(part) for part in end_text.split(":"))
+            except ValueError:
+                return None
+            if (
+                start_hour > 23
+                or end_hour > 24
+                or start_minute > 59
+                or end_minute > 59
+                or (end_hour == 24 and end_minute != 0)
+            ):
+                return None
+            start = start_hour * 60 + start_minute
+            end = end_hour * 60 + end_minute
+            if end <= start:
+                return None
+            ranges.append((start, end))
+        return ranges
+
+    @classmethod
+    def _fits_open_window(
+        cls,
+        open_window: str,
+        scheduled_window: str,
+        visit_date: datetime,
+    ) -> Optional[bool]:
+        closure_pattern = re.compile(r"周([一二三四五六日天])(?:全天)?闭馆")
+        closed_days = closure_pattern.findall(open_window or "")
+        weekday_numbers = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+        if any(weekday_numbers[day] == visit_date.weekday() for day in closed_days):
+            return False
+
+        open_ranges = cls._parse_time_ranges(open_window)
+        scheduled_ranges = cls._parse_time_ranges(scheduled_window)
+        if open_ranges is None or scheduled_ranges is None or len(scheduled_ranges) != 1:
+            return None
+        scheduled_start, scheduled_end = scheduled_ranges[0]
+        return any(
+            opening_start <= scheduled_start and scheduled_end <= opening_end
+            for opening_start, opening_end in open_ranges
+        )
 
     def _select_transport_legs(self, spec: ConstraintSpec, pool: CandidatePool) -> List[CandidateItem]:
         grouped: Dict[Tuple[str, str], List[CandidateItem]] = {}
@@ -413,9 +526,16 @@ class SymbolicPlanSolver:
         stay_by_city: Dict[str, CandidateItem],
         transport_legs: List[CandidateItem],
         meal_tier: str,
-    ) -> Tuple[List[DayPlan], List[RouteWaypoint], bool, bool]:
+    ) -> Tuple[
+        List[DayPlan],
+        List[RouteWaypoint],
+        bool,
+        bool,
+        List[Tuple[CandidateItem, str, datetime]],
+    ]:
         days_list: List[DayPlan] = []
         waypoints: List[RouteWaypoint] = []
+        scheduled_attractions: List[Tuple[CandidateItem, str, datetime]] = []
         base_date = datetime.now() + timedelta(days=3)
         if spec.hard.start_date:
             try:
@@ -468,7 +588,8 @@ class SymbolicPlanSolver:
             weather_str = attractions_pool.weather_summary.get(city, "")
 
             for local_day_idx in range(city_days):
-                date_str = (base_date + timedelta(days=day_counter - 1)).strftime("%m月%d日")
+                visit_date = base_date + timedelta(days=day_counter - 1)
+                date_str = visit_date.strftime("%m月%d日")
                 slots: List[ScheduleSlot] = []
                 ordered_attrs, dist_km = two_opt_order(start_coord, day_buckets[local_day_idx])
 
@@ -512,6 +633,7 @@ class SymbolicPlanSolver:
                     morning_win = "10:40-12:10" if is_city_switch else "09:00-11:30"
                     slots.append(self._make_attraction_slot(morning_win, a, travelers))
                     waypoints.append(self._make_waypoint(day_counter, order_counter, a, "attraction", morning_win, travelers))
+                    scheduled_attractions.append((a, morning_win, visit_date))
                     order_counter += 1
 
                 # Lunch
@@ -527,8 +649,10 @@ class SymbolicPlanSolver:
                 if attr_idx < len(ordered_attrs):
                     a = ordered_attrs[attr_idx]
                     attr_idx += 1
-                    slots.append(self._make_attraction_slot("14:00-17:00", a, travelers))
-                    waypoints.append(self._make_waypoint(day_counter, order_counter, a, "attraction", "14:00-17:00", travelers))
+                    afternoon_win = "14:00-17:00"
+                    slots.append(self._make_attraction_slot(afternoon_win, a, travelers))
+                    waypoints.append(self._make_waypoint(day_counter, order_counter, a, "attraction", afternoon_win, travelers))
+                    scheduled_attractions.append((a, afternoon_win, visit_date))
                     order_counter += 1
 
                 # Check-in or return leg
@@ -584,7 +708,7 @@ class SymbolicPlanSolver:
                 day_counter += 1
 
         no_overlap = self._check_no_time_overlap(days_list)
-        return days_list, waypoints, no_overlap, True
+        return days_list, waypoints, no_overlap, True, scheduled_attractions
 
     @staticmethod
     def _find_leg(legs: List[CandidateItem], frm: str, to: str) -> Optional[CandidateItem]:
@@ -605,11 +729,12 @@ class SymbolicPlanSolver:
 
     @staticmethod
     def _make_attraction_slot(time_range: str, item: CandidateItem, travelers: int) -> ScheduleSlot:
+        opening_text = item.open_window.strip() or "待核实"
         return ScheduleSlot(
             time_range=time_range,
             activity_type="景点游玩",
             title=item.name,
-            details=f"{item.description}（开放：{item.open_window}，建议 {item.duration_hours:.1f} 小时）",
+            details=f"{item.description}（开放：{opening_text}，建议 {item.duration_hours:.1f} 小时）",
             cost_cny=round(item.cost_cny * travelers, 2),
             notes="、".join(item.tags[:3]),
             poi_name=item.name,

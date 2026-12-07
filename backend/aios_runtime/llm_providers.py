@@ -181,6 +181,11 @@ class MockLLMProvider(BaseLLMProvider):
         found_cities = [c for _, c in positions]
         destinations: Optional[List[str]] = found_cities if found_cities else (None if is_followup else ["北京"])
 
+        start_date: Optional[str] = None
+        m_start_date = re.search(r"20\d{2}-\d{2}-\d{2}", current_turn)
+        if m_start_date:
+            start_date = m_start_date.group(0)
+
         days: Optional[int] = None
         m_days = re.search(r"(\d+)\s*[天日]", current_turn)
         if m_days:
@@ -243,6 +248,8 @@ class MockLLMProvider(BaseLLMProvider):
             res["destinations"] = destinations
         if days is not None:
             res["days"] = days
+        if start_date is not None:
+            res["start_date"] = start_date
         if budget is not None:
             res["total_budget_cny"] = budget
         if travelers is not None:

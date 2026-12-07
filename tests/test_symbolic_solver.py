@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Optional
+
 from backend.agents.symbolic_solver import SymbolicPlanSolver, two_opt_order
 from backend.aios_runtime.blackboard import Blackboard
 from backend.schemas.domain import (
@@ -12,7 +14,12 @@ from backend.schemas.domain import (
 )
 
 
-def _populate_basic_pools(bb: Blackboard, budget: float) -> None:
+def _populate_basic_pools(
+    bb: Blackboard,
+    budget: float,
+    attraction_open_window: Optional[str] = "07:00-22:00",
+    start_date: Optional[str] = None,
+) -> None:
     spec = ConstraintSpec(
         raw_prompt="北京3日游",
         hard=HardConstraints(
@@ -20,6 +27,7 @@ def _populate_basic_pools(bb: Blackboard, budget: float) -> None:
             destinations=["北京"],
             days=3,
             total_budget_cny=budget,
+            start_date=start_date,
             travelers=2,
             dietary_restrictions=["不辣"],
         ),
@@ -27,6 +35,11 @@ def _populate_basic_pools(bb: Blackboard, budget: float) -> None:
         city_day_allocation={"北京": 3},
     )
     bb.write("constraints", spec, "IntentParserAgent")
+    opening_window_args = (
+        {"open_window": attraction_open_window}
+        if attraction_open_window is not None
+        else {}
+    )
 
     bb.write(
         "attractions",
@@ -38,6 +51,7 @@ def _populate_basic_pools(bb: Blackboard, budget: float) -> None:
                     category="attractions",
                     city="北京",
                     name="故宫博物院",
+                    **opening_window_args,
                     cost_cny=60,
                     geo=GeoPoint(lat=39.9163, lng=116.3972, city="北京"),
                 ),
@@ -46,6 +60,7 @@ def _populate_basic_pools(bb: Blackboard, budget: float) -> None:
                     category="attractions",
                     city="北京",
                     name="天坛公园",
+                    **opening_window_args,
                     cost_cny=34,
                     geo=GeoPoint(lat=39.8822, lng=116.4066, city="北京"),
                 ),
@@ -54,6 +69,7 @@ def _populate_basic_pools(bb: Blackboard, budget: float) -> None:
                     category="attractions",
                     city="北京",
                     name="颐和园",
+                    **opening_window_args,
                     cost_cny=60,
                     geo=GeoPoint(lat=39.9990, lng=116.2755, city="北京"),
                 ),
@@ -62,6 +78,7 @@ def _populate_basic_pools(bb: Blackboard, budget: float) -> None:
                     category="attractions",
                     city="北京",
                     name="景山公园",
+                    **opening_window_args,
                     cost_cny=10,
                     geo=GeoPoint(lat=39.9277, lng=116.3968, city="北京"),
                 ),
@@ -167,6 +184,70 @@ def test_solver_satisfies_feasible_budget_and_no_overlap() -> None:
     assert solved.budget_ledger.estimated_total_cny <= 4500.0
     assert solved.hard_checks["no_time_overlap"] is True
     assert solved.hard_checks["budget_within_limit"] is True
+    assert solved.hard_checks["opening_hours_verified"] is True
+    assert solved.hard_checks["opening_hours_satisfied"] is True
+
+
+def test_solver_targets_attraction_scout_when_scheduled_during_closed_hours() -> None:
+    bb = Blackboard()
+    _populate_basic_pools(bb, budget=4500.0, attraction_open_window="18:00-22:00")
+    solver = SymbolicPlanSolver()
+
+    solved, tickets = solver.solve(bb, round_num=1)
+
+    assert solved.feasible is False
+    assert solved.hard_checks["opening_hours_verified"] is True
+    assert solved.hard_checks["opening_hours_satisfied"] is False
+    assert any(
+        ticket.target_category == "attractions" and "开放时段" in ticket.reason
+        for ticket in tickets
+    )
+
+
+def test_solver_marks_missing_attraction_hours_unverified() -> None:
+    bb = Blackboard()
+    _populate_basic_pools(bb, budget=4500.0, attraction_open_window=None)
+    solver = SymbolicPlanSolver()
+
+    solved, tickets = solver.solve(bb, round_num=1)
+
+    assert solved.feasible is False
+    assert solved.hard_checks["opening_hours_verified"] is False
+    assert solved.hard_checks["opening_hours_satisfied"] is False
+    assert any(
+        ticket.target_category == "attractions" and "待核实" in ticket.reason
+        for ticket in tickets
+    )
+
+
+
+def test_solver_targets_attraction_scout_for_weekday_closure() -> None:
+    bb = Blackboard()
+    _populate_basic_pools(
+        bb,
+        budget=4500.0,
+        attraction_open_window="08:00-22:00（周一闭馆）",
+        start_date="2026-12-07",
+    )
+    solver = SymbolicPlanSolver()
+
+    solved, tickets = solver.solve(bb, round_num=1)
+
+    assert solved.feasible is False
+    assert solved.hard_checks["opening_hours_verified"] is True
+    assert solved.hard_checks["opening_hours_satisfied"] is False
+    assert any("12月07日" in ticket.reason for ticket in tickets)
+
+
+def test_attraction_open_window_defaults_to_unknown() -> None:
+    item = CandidateItem(
+        id="unknown-hours",
+        category="attractions",
+        city="北京",
+        name="未提供营业时间的景点",
+    )
+
+    assert item.open_window == ""
 
 
 def test_solver_emits_conflict_ticket_on_overdraft() -> None:
